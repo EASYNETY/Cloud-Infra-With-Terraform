@@ -1,0 +1,35 @@
+name: oidc-probe
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/observability-stack]
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Request OIDC token and attempt documented AWS exchange
+        continue-on-error: true
+        env:
+          ROLE: ${{ secrets.AWS_IAM_ROLE }}
+        run: |
+          echo "role_len=${#ROLE}"
+          case "$ROLE" in arn:aws:iam::123456789012:*) echo "role_is_dummy_placeholder=true";; *) echo "role_is_dummy_placeholder=false";; esac
+          OIDC_JSON=$(curl -s -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com")
+          TOKEN=$(echo "$OIDC_JSON" | python3 -c "import sys,json;print(json.load(sys.stdin).get('value',''))" 2>/dev/null)
+          echo "oidc_token_len=${#TOKEN}"
+          if [ -n "$TOKEN" ]; then echo "$TOKEN" | cut -d. -f2 | tr '_-' '/+' | base64 -d 2>/dev/null | python3 -c "import sys,json;d=json.load(sys.stdin);print('sub=',d.get('sub'));print('aud=',d.get('aud'));print('iss=',d.get('iss'))" 2>/dev/null || echo "claims_decode_failed"; fi
+          echo "=== assume-role-with-web-identity attempt ==="
+          aws sts assume-role-with-web-identity --role-arn "$ROLE" --role-session-name oidc-probe --web-identity-token "$TOKEN" --region us-east-1 --output json 2>&1 | head -40 || true
+      - name: configure-aws-credentials exactly as documented
+        id: aws
+        continue-on-error: true
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_IAM_ROLE }}
+          aws-region: us-east-1
+      - name: caller identity after configure
+        continue-on-error: true
+        run: aws sts get-caller-identity 2>&1 || true
